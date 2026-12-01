@@ -160,6 +160,11 @@
     </div>
     <div id="simBox" style="margin-top:14px"></div>
   </div>
+
+  <div class="card" style="margin-top:18px" id="drillCard">
+    <h2>⑥ 逐区换表演练（kube-proxy 分批接收新路由）</h2>
+    <div id="drillBox"><div class="empty">导入 EndpointSlice 后可开始演练</div></div>
+  </div>
 </main>
 
 <div id="toast"></div>
@@ -183,7 +188,14 @@ async function api(path, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(
+      (data.detail && (data.detail.message || data.detail)) || `HTTP ${res.status}`
+    );
+    err.detail = data.detail;
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -323,6 +335,230 @@ function renderSimSelect(s) {
   if (s.zones.includes(cur)) sel.value = cur;
 }
 
+// ---------- 逐区换表演练 ----------
+
+function drillZoneView(d, z) {
+  return (d.per_zone && d.per_zone[z]) || {
+    targets: [], share: 0, delivered_rate: 0, lost_rate: 0, lost_endpoints: [], no_target: true,
+  };
+}
+
+function tableChips(ids, epMap, zone) {
+  if (!ids || !ids.length) return `<span class="muted">空表 · 无处可发</span>`;
+  return ids.map(eid => {
+    const e = epMap[eid];
+    if (!e) return `<span class="chip over"><code>${eid}</code> 未知</span>`;
+    const cross = e.zone !== zone;
+    return `<span class="chip ${e.ready ? "" : "over"}"><code>${eid}</code>（${e.zone}）
+      <span class="${cross ? "cross" : "local"}">${cross ? "跨区↔" : "本区✓"}</span>
+      ${e.ready ? "" : "· 不就绪"}</span>`;
+  }).join("");
+}
+
+function lostChips(items) {
+  if (!items.length) return `<span class="local">无丢失</span>`;
+  return items.map(it => `<span class="chip over"><code>${it.endpoint_id}</code>
+    ${it.reason === "unready" ? "不就绪" : "未知端点"}</span>`).join("");
+}
+
+function renderDrill(s) {
+  const d = s.drill;
+  if (!d) {
+    const body = s.loaded
+      ? `<div class="empty">点击“开始换表演练”后，会把已算完的当前路由装入各来源区的转发表。</div>
+         <div class="row" style="justify-content:center"><button id="btnDrillStart">开始换表演练</button></div>`
+      : `<div class="empty">导入 EndpointSlice 后可开始演练</div>`;
+    $("drillBox").innerHTML = body;
+    if (s.loaded) $("btnDrillStart").onclick = startDrill;
+    return;
+  }
+  const epMap = Object.fromEntries(s.endpoints.map(e => [e.id, e]));
+  const over = new Set(d.overloaded || []);
+  const latest = d.latest || {};
+
+  // 最新路由（换表时可换用的目标）
+  let latestHtml;
+  if (!latest.available) {
+    latestHtml = `<span class="badge amber">最新路由暂不可用（${latest.reason === "computing" ? "重算中" : "无就绪端点"}）</span>`;
+  } else {
+    latestHtml = `<span class="badge ${latest.mode === "hints" ? "green" : "amber"}">
+      ${latest.mode === "hints" ? "最新 hints" : "最新兜底表（" + (latest.reason || "") + "）"}</span>
+      <span class="muted">跨区 ${fmt(latest.cross_zone_rate)} req/s</span>`;
+  }
+
+  // 各区手头表
+  const rows = d.zones.map(z => {
+    const v = drillZoneView(d, z);
+    const rate = d.zone_rates[z];
+    const switched = latest.switched && latest.switched[z];
+    const cand = latest.available ? (latest.tables && latest.tables[z]) || [] : null;
+    const canSwitch = latest.available && d.can_switch;
+    return `<tr>
+      <td><span class="badge violet">${z}</span><div class="muted">速率 ${fmt(rate)} req/s</div></td>
+      <td>${tableChips(v.targets, epMap, z)}
+        <div class="stat">均摊 ${fmt(v.share)} / 端点
+          ${v.no_target ? '· <span class="overload">无处可发</span>' : `· 送达 ${fmt(v.delivered_rate)} · <span class="${v.lost_rate > 0 ? "overload" : "muted"}">丢失 ${fmt(v.lost_rate)}</span>`}</div>
+        <div>${v.no_target ? "" : lostChips(v.lost_endpoints || [])}</div></td>
+      <td>${switched ? '<span class="badge green">已换表</span>' : '<span class="badge amber">初始快照</span>'}</td>
+      <td>
+        <button class="ghost drillSwitch" data-zone="${z}" ${canSwitch ? "" : "disabled"}>
+          换用最新路由
+        </button>
+        <button class="ghost drillSim" data-zone="${z}">按手头表试发</button>
+        ${cand ? `<div class="muted" style="margin-top:6px">候选表：${cand.length ? cand.map(x => `<code>${x}</code>`).join(" ") : "空（该区速率为 0 或无解兜底）"}</div>` : ""}
+      </td>
+    </tr>`;
+  }).join("");
+
+  const loadRows = s.endpoints.map(e => {
+    const load = d.endpoint_load[e.id] ?? 0;
+    const hot = over.has(e.id);
+    return `<tr class="${e.ready ? "" : "disabled"}">
+      <td><code>${e.id}</code></td><td>${e.zone}</td>
+      <td>${e.ready ? "就绪" : "下线"}</td>
+      <td>${fmt(load)} / ${fmt(e.capacity)} ${loadBar(load, e.capacity)}</td>
+      <td>${hot ? '<span class="overload">⚠超载</span>' : '<span class="local">正常</span>'}</td>
+    </tr>`;
+  }).join("");
+
+  const logRows = (d.switch_log || []).slice().reverse().map(e => {
+    let outcome, cls;
+    if (e.outcome === "initial") { outcome = "初始装入"; cls = "amber"; }
+    else if (e.outcome === "accepted") { outcome = "接受"; cls = "green"; }
+    else { outcome = "拒绝"; cls = "red"; }
+    const detail = e.endpoints && e.endpoints.length
+      ? e.endpoints.map(x => `<div class="overload"><code>${x.endpoint_id}</code> ${x.before_load} → ${x.after_load} / 容量 ${x.capacity}</div>`).join("")
+      : "";
+    return `<tr>
+      <td>#${e.seq}</td>
+      <td>${e.zone === "*" ? "全部来源区" : `<span class="badge violet">${e.zone}</span>`}</td>
+      <td><span class="badge ${cls}">${outcome}</span>
+        <span class="muted">gen=${e.at_generation}</span>${detail}</td>
+    </tr>`;
+  }).join("");
+
+  $("drillBox").innerHTML = `
+    <div class="banner ${d.can_switch ? "hints" : "computing"}" style="margin-bottom:14px">
+      <span class="badge ${d.can_switch ? "green" : "amber"}">${d.can_switch ? "可换表" : "重算中 · 换表退回"}</span>
+      <span>演练 #${d.drill_generation} · 初始装入于 ${d.adopted_generation === null ? "（尚未装入）" : "gen=" + d.adopted_generation}；
+        各区按手头的表均摊当前速率，发往不就绪端点或无处可发的流量算丢失（不补分）。</span>
+      <span class="meta">总速率 ${fmt(d.total_rate)} · 送达 ${fmt(d.total_delivered_rate)} · 丢失 ${fmt(d.total_lost_rate)} req/s</span>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      ${latestHtml}
+      <button class="ghost" id="btnDrillRestart" style="margin-left:auto">重新开始演练</button>
+      <button class="danger" id="btnDrillEnd">结束演练</button>
+    </div>
+    <table><thead><tr><th>来源区</th><th>手头转发表与丢失</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    <h3>端点合计负载（各来源区按手头表真正送达的份额之和）</h3>
+    <table><thead><tr><th>端点</th><th>区</th><th>就绪态</th><th>合计负载 / 容量</th><th>超载</th></tr></thead>
+      <tbody>${loadRows}</tbody></table>
+    <h3>换表记录（最近 ${(d.switch_log || []).length} 条，新的在上）</h3>
+    <table><thead><tr><th>#</th><th>来源区</th><th>结果</th></tr></thead><tbody>${logRows}</tbody></table>
+    <div id="drillSimBox" style="margin-top:14px"></div>`;
+
+  const simBox = $("drillSimBox");
+  if (simBox && drillSimHtml) simBox.innerHTML = drillSimHtml;
+
+  document.querySelectorAll(".drillSwitch").forEach(b => {
+    b.onclick = () => switchDrillTable(b.dataset.zone, b);
+  });
+  document.querySelectorAll(".drillSim").forEach(b => {
+    b.onclick = () => simulateDrill(b.dataset.zone, b);
+  });
+  $("btnDrillRestart").onclick = startDrill;
+  $("btnDrillEnd").onclick = endDrill;
+}
+
+let drillSimHtml = "";
+
+async function startDrill() {
+  try {
+    const s = await api("/api/drill/start", { method: "POST" });
+    render(s);
+    toast("演练已开始：已算完的当前路由装入各来源区转发表", true);
+  } catch (e) { toast(e.message); }
+}
+
+async function endDrill() {
+  if (!confirm("结束演练会清空全部状态（端点、速率、转发表），确定继续？")) return;
+  try {
+    await api("/api/drill/reset", { method: "POST" });
+    drillSimHtml = "";
+    $("simBox").innerHTML = "";
+    $("sliceInput").value = "";
+    render(await api("/api/state"));
+    toast("演练已结束，状态已清空", true);
+  } catch (e) { toast(e.message); }
+}
+
+async function switchDrillTable(zone, btn) {
+  btn.disabled = true;
+  try {
+    const r = await api("/api/drill/switch", {
+      method: "POST", body: JSON.stringify({ source_zone: zone, use_latest: true }),
+    });
+    render(r.state);
+    toast(`来源区 ${zone} 已换用最新路由`, true);
+  } catch (e) {
+    if (e.detail && e.detail.state) {
+      render(e.detail.state);
+      if (e.detail.switch && e.detail.switch.endpoints && e.detail.switch.endpoints.length) {
+        // 换表记录已含明细，弹窗突出端点
+        toast(`换表被拒（已保留原表）：${e.message}`, false);
+      } else {
+        toast(e.message);
+      }
+    } else if (e.status === 409) {
+      toast(e.message);
+      try { render(await api("/api/state")); } catch (_) {}
+    } else {
+      toast(e.message);
+    }
+  }
+}
+
+async function simulateDrill(zone, btn) {
+  btn.disabled = true;
+  try {
+    const r = await api("/api/drill/simulate", {
+      method: "POST", body: JSON.stringify({ source_zone: zone, count: Number($("simCount").value) || 12 }),
+    });
+    drillSimHtml = renderDrillSim(r);
+    const box = $("drillSimBox");
+    if (box) box.innerHTML = drillSimHtml;
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; }
+}
+
+function renderDrillSim(r) {
+  if (!r.reachable) {
+    return `<div class="banner unreachable" style="margin:0">
+      <span class="badge red">无处可发</span><span>${r.message}</span>
+      <span class="meta">来源区 ${r.source_zone} · 丢失 ${r.lost_count}/${r.count}</span></div>`;
+  }
+  const hint = r.computing
+    ? '<span class="badge amber">重算中：按手头的旧表试发</span>'
+    : '<span class="badge green">演练试发</span>';
+  const lostHtml = r.lost.length
+    ? `<h3>丢失的请求（发往不就绪端点，不补分）</h3>
+       <div>${r.lost.map(l => `<span class="chip over">#${l.seq} → <code>${l.endpoint_id}</code>
+         ${l.reason === "unready" ? "不就绪" : "未知"}</span>`).join("")}</div>`
+    : "";
+  return `<div class="row" style="margin-bottom:8px">${hint}
+    <span class="stat">来源区 <b>${r.source_zone}</b> · 共 <b>${r.count}</b> 个请求 · 送达 <b>${r.delivered_count}</b> · 丢失 <b>${r.lost_count}</b>
+      · 该区丢失速率 <b>${fmt(r.zone_lost_rate)}</b> req/s · gen=${r.generation}</span></div>
+    <table><thead><tr><th>端点</th><th>端点区</th><th>路径</th><th>命中次数</th></tr></thead><tbody>
+    ${r.summary.map(x => `<tr><td><code>${x.endpoint_id}</code></td><td>${x.endpoint_zone}</td>
+      <td class="${x.cross_zone ? "cross" : "local"}">${x.cross_zone ? "跨区 ↔" : "本区 ✓"}</td><td>${x.hits}</td></tr>`).join("")}
+    </tbody></table>
+    <h3>逐请求落点</h3>
+    <div>${r.landings.map(l => `<span class="chip">#${l.seq} → <code>${l.endpoint_id}</code>
+      <span class="${l.cross_zone ? "cross" : "local"}">${l.cross_zone ? "↔" : "✓"}</span></span>`).join("")}</div>
+    ${lostHtml}`;
+}
+
 function render(s) {
   state = s;
   if (!s.loaded) {
@@ -332,6 +568,8 @@ function render(s) {
     $("routeBox").innerHTML = `<div class="empty">尚无数据</div>`;
     $("simZone").innerHTML = "";
     $("simBox").innerHTML = "";
+    drillSimHtml = "";
+    renderDrill(s);
     return;
   }
   $("banner").innerHTML = renderBanner(s);
@@ -339,7 +577,9 @@ function render(s) {
   renderEndpoints(s);
   renderRoute(s);
   renderSimSelect(s);
+  renderDrill(s);
   if (s.computing) schedulePoll();
+  else if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
 async function applyRates() {
