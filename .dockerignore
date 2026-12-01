@@ -1,0 +1,8 @@
+.pylibs/
+.venv/
+__pycache__/
+*.pyc
+tests/
+.git/
+.gitignore
+README.md

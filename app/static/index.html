@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Kubernetes Service 拓扑路由演练</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --panel2: #273449; --line: #334155;
+    --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+    --green: #34d399; --amber: #fbbf24; --red: #f87171; --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.55;
+  }
+  header {
+    padding: 18px 28px; background: linear-gradient(120deg, #1e293b, #0f172a);
+    border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 14px;
+  }
+  header h1 { margin: 0; font-size: 20px; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  main { max-width: 1280px; margin: 0 auto; padding: 22px 28px 60px; }
+  .grid { display: grid; gap: 18px; }
+  .grid-2 { grid-template-columns: 1fr 1fr; }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); }
+  .card h3 { margin: 14px 0 8px; font-size: 13px; color: var(--muted); }
+  textarea {
+    width: 100%; min-height: 180px; resize: vertical; background: var(--bg);
+    color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
+  }
+  input[type=number], select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 8px; font-size: 13px; width: 110px;
+  }
+  button {
+    background: var(--accent); color: #082f49; border: 0; border-radius: 8px;
+    padding: 8px 16px; font-weight: 600; cursor: pointer; font-size: 13px;
+  }
+  button:hover { filter: brightness(1.1); }
+  button.ghost { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  button.danger { background: var(--red); color: #450a0a; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .badge {
+    display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  }
+  .badge.green { background: rgba(52,211,153,.15); color: var(--green); }
+  .badge.amber { background: rgba(251,191,36,.15); color: var(--amber); }
+  .badge.red   { background: rgba(248,113,113,.15); color: var(--red); }
+  .badge.violet{ background: rgba(167,139,250,.15); color: var(--violet); }
+  .banner { border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .banner.computing { background: rgba(251,191,36,.1); border: 1px solid rgba(251,191,36,.4); }
+  .banner.hints     { background: rgba(52,211,153,.08); border: 1px solid rgba(52,211,153,.35); }
+  .banner.infeasible{ background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.35); }
+  .banner.unreachable { background: rgba(248,113,113,.15); border: 1px solid var(--red); }
+  .banner .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
+  .switch { position: relative; display: inline-block; width: 42px; height: 22px; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; background: var(--line); border-radius: 999px;
+    transition: .2s; cursor: pointer;
+  }
+  .slider::before {
+    content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: .2s;
+  }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch input:checked + .slider::before { transform: translateX(20px); }
+  tr.disabled td { opacity: .45; }
+  .cross { color: var(--amber); font-weight: 600; }
+  .local { color: var(--green); }
+  .overload { color: var(--red); font-weight: 700; }
+  .chip {
+    display: inline-block; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; margin: 3px 4px 3px 0; font-size: 12px;
+  }
+  .chip.over { border-color: var(--red); color: var(--red); }
+  pre.hint {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px; overflow-x: auto; font-size: 12px; margin: 8px 0 0;
+  }
+  #toast {
+    position: fixed; right: 24px; bottom: 24px; display: flex; flex-direction: column; gap: 8px; z-index: 99;
+  }
+  .toast-item {
+    background: var(--panel2); border: 1px solid var(--line); border-left: 4px solid var(--red);
+    padding: 10px 16px; border-radius: 8px; max-width: 420px; font-size: 13px;
+  }
+  .toast-item.ok { border-left-color: var(--green); }
+  .muted { color: var(--muted); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .stat { font-size: 12px; color: var(--muted); }
+  .stat b { color: var(--text); }
+  .loadbar { height: 6px; background: var(--line); border-radius: 3px; width: 120px; overflow: hidden; display: inline-block; vertical-align: middle; }
+  .loadbar > span { display: block; height: 100%; background: var(--green); }
+  .loadbar > span.hot { background: var(--red); }
+  .empty { color: var(--muted); padding: 30px; text-align: center; }
+  code { background: var(--bg); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>☸ Kubernetes Service 拓扑路由演练</h1>
+  <span class="sub">EndpointSlice 导入 · 最低跨区速率 hints 求解 · 就绪态代际守卫 · 试发落点观测</span>
+</header>
+
+<main>
+  <div id="banner"></div>
+
+  <div class="grid grid-2">
+    <div class="card">
+      <h2>① 导入 EndpointSlice（最多 3 区 / 10 端点）</h2>
+      <textarea id="sliceInput" placeholder='粘贴 EndpointSlice JSON，或选择文件…'></textarea>
+      <div class="row" style="margin-top:10px">
+        <button id="btnImport">导入并求解</button>
+        <button class="ghost" id="btnSample">填充示例</button>
+        <label class="ghost" style="padding:8px 16px;border-radius:8px;cursor:pointer;border:1px solid var(--line)">
+          选择文件
+          <input type="file" id="fileInput" accept=".json,application/json" style="display:none" />
+        </label>
+        <button class="danger" id="btnReset" style="margin-left:auto">清空重置</button>
+      </div>
+      <p class="muted" style="margin-bottom:0">兼容 <code>endpoint.zone</code> 与 <code>deprecatedTopology</code> 两种拓扑字段。</p>
+    </div>
+
+    <div class="card">
+      <h2>② 来源区请求速率</h2>
+      <div id="zoneBox"><div class="empty">导入后可编辑各区请求速率（req/s）</div></div>
+      <h2 style="margin-top:20px">③ 端点承载上限与就绪状态</h2>
+      <div id="epBox"><div class="empty">导入后可编辑容量、切换就绪态</div></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px" id="routeCard">
+    <h2>④ 路由分配与 Topology Hints</h2>
+    <div id="routeBox"><div class="empty">尚无数据</div></div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h2>⑤ 按来源区试发请求（当前生效路由）</h2>
+    <div class="row">
+      <label>来源区
+        <select id="simZone"></select>
+      </label>
+      <label>请求数
+        <input type="number" id="simCount" value="12" min="1" max="10000" />
+      </label>
+      <button id="btnSim">试发</button>
+      <span class="muted">hints 模式按该区归属端点轮转；兜底模式按全体就绪端点轮转</span>
+    </div>
+    <div id="simBox" style="margin-top:14px"></div>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null;
+let pollTimer = null;
+
+function toast(msg, ok = false) {
+  const el = document.createElement("div");
+  el.className = "toast-item" + (ok ? " ok" : "");
+  el.textContent = msg;
+  $("toast").appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+function fmt(n) {
+  if (n === undefined || n === null) return "-";
+  return Number(n).toFixed(2).replace(/\.?0+$/, "");
+}
+
+function schedulePoll() {
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    if (!state || !state.computing) { clearInterval(pollTimer); pollTimer = null; return; }
+    try {
+      const s = await api("/api/state");
+      render(s);
+      if (!s.computing) { clearInterval(pollTimer); pollTimer = null; }
+    } catch (e) { /* 保留旧界面，下次再试 */ }
+  }, 700);
+}
+
+function renderBanner(s) {
+  const r = s.route;
+  const meta = `<span class="meta">代际 gen=${s.generation} · 已丢弃迟到结果 ${s.stale_discarded} 次 · ${s.computing ? "求解中…" : "空闲"}</span>`;
+  if (!r.reachable) {
+    return `<div class="banner unreachable"><span class="badge red">不可达</span>
+      <span>当前没有任何就绪端点，全部请求无法送达。</span>${meta}</div>`;
+  }
+  if (s.computing) {
+    return `<div class="banner computing"><span class="badge amber">重算中</span>
+      <span>就绪态/参数已变更，旧 hints 已停用；此刻按<b>全体就绪端点均摊</b>兜底，超载点已标红。</span>${meta}</div>`;
+  }
+  if (r.mode === "hints") {
+    return `<div class="banner hints"><span class="badge green">Hints 生效</span>
+      <span>找到可行分配，跨区请求速率 <b>${fmt(r.cross_zone_rate)}</b> / 总速率 ${fmt(r.total_rate)} req/s（已取跨区最低方案）。</span>${meta}</div>`;
+  }
+  if (r.reason === "no_traffic") {
+    return `<div class="banner"><span class="badge violet">无流量</span>
+      <span>所有来源区请求速率均为 0，没有需要分配的流量；hints 不生成。</span>${meta}</div>`;
+  }
+  return `<div class="banner infeasible"><span class="badge red">无解 · 兜底均摊</span>
+    <span>不存在可送达全部请求且不超载的分配；当前按全体就绪端点均摊，<b>${r.overloaded.length}</b> 个端点超载。</span>${meta}</div>`;
+}
+
+function renderZones(s) {
+  $("zoneBox").innerHTML = `<table><thead><tr><th>来源区</th><th>请求速率 (req/s)</th></tr></thead><tbody>
+    ${s.zones.map(z => `<tr><td><span class="badge violet">${z}</span></td>
+      <td><input type="number" min="0" step="any" data-zone="${z}" class="rateInput" value="${s.zone_rates[z]}"></td></tr>`).join("")}
+    </tbody></table>
+    <div class="row" style="margin-top:10px"><button id="btnRate">应用速率并重算</button></div>`;
+  $("btnRate").onclick = applyRates;
+}
+
+function renderEndpoints(s) {
+  $("epBox").innerHTML = `<table><thead><tr>
+      <th>端点地址</th><th>所在区</th><th>承载上限</th><th>就绪</th></tr></thead><tbody>
+    ${s.endpoints.map(e => `<tr class="${e.ready ? "" : "disabled"}">
+      <td><code>${e.id}</code></td>
+      <td>${e.zone}</td>
+      <td><input type="number" min="0" step="any" data-ep="${e.id}" class="capInput" value="${e.capacity}"></td>
+      <td><label class="switch"><input type="checkbox" class="readyToggle" data-ep="${e.id}" ${e.ready ? "checked" : ""}>
+        <span class="slider"></span></label></td>
+    </tr>`).join("")}</tbody></table>
+    <div class="row" style="margin-top:10px"><button id="btnCap">应用容量并重算</button></div>`;
+  $("btnCap").onclick = applyCaps;
+  document.querySelectorAll(".readyToggle").forEach(cb => {
+    cb.onchange = () => toggleReady(cb.dataset.ep, cb.checked, cb);
+  });
+}
+
+function loadBar(load, cap) {
+  const pct = Math.min(100, (load / Math.max(cap, 0.0001)) * 100);
+  const hot = load > cap + 1e-9;
+  return `<span class="loadbar"><span class="${hot ? "hot" : ""}" style="width:${pct.toFixed(1)}%"></span></span>`;
+}
+
+function renderRoute(s) {
+  const r = s.route;
+  if (!r.reachable) {
+    $("routeBox").innerHTML = `<div class="empty">🛑 无就绪端点，流量不可达。请至少启用一个端点。</div>`;
+    return;
+  }
+  const epMap = Object.fromEntries(s.endpoints.map(e => [e.id, e]));
+
+  if (r.mode === "hints") {
+    const rows = s.zones.map(z => {
+      const eps = r.zone_endpoints[z] || [];
+      const share = r.zone_share[z] || 0;
+      const chips = eps.length ? eps.map(eid => {
+        const e = epMap[eid];
+        const cross = e.zone !== z;
+        return `<span class="chip">${cross ? "↔跨区 " : "本区 "}<code>${eid}</code>（${e.zone}）· 负载 ${fmt(share)}/${fmt(e.capacity)}
+          ${loadBar(share, e.capacity)}</span>`;
+      }).join("") : `<span class="muted">速率为 0，未分配端点</span>`;
+      return `<tr><td><span class="badge violet">${z}</span> 速率 ${fmt(s.zone_rates[z])}，
+          均摊到 ${eps.length} 个端点，每个 ${fmt(share)} req/s</td><td>${chips}</td></tr>`;
+    }).join("");
+    const hintsJson = r.hints.map(h => ({
+      endpoint: h.endpoint_id, zone: h.endpoint_zone,
+      hints: { forZones: h.for_zones },
+    }));
+    $("routeBox").innerHTML = `
+      <table><tbody>${rows}</tbody></table>
+      <h3>生成的 Topology Hints（最低跨区速率 = ${fmt(r.cross_zone_rate)} req/s）</h3>
+      <pre class="hint">${JSON.stringify(hintsJson, null, 2)}</pre>`;
+    return;
+  }
+
+  // fallback：全体就绪端点均摊
+  const over = new Set(r.overloaded);
+  const chips = s.endpoints.filter(e => e.ready).map(e => {
+    const load = r.endpoint_load[e.id] ?? 0;
+    return `<span class="chip ${over.has(e.id) ? "over" : ""}">
+      <code>${e.id}</code>（${e.zone}）· 负载 ${fmt(load)}/${fmt(e.capacity)}
+      ${over.has(e.id) ? " ⚠超载" : ""} ${loadBar(load, e.capacity)}</span>`;
+  }).join("");
+  $("routeBox").innerHTML = `
+    <p>兜底策略：总速率 <b>${fmt(r.total_rate)}</b> req/s 在 ${Object.keys(r.endpoint_load).length} 个就绪端点间均摊，
+      每个承载 <b>${fmt(Object.values(r.endpoint_load)[0] || 0)}</b> req/s；
+      兜底跨区速率 ${fmt(r.cross_zone_rate)} req/s。${over.size ? ` <span class="overload">超载端点：${[...over].join(", ")}</span>` : ""}</p>
+    <div>${chips}</div>
+    <h3>各来源区视角</h3>
+    <table><thead><tr><th>来源区</th><th>落点（均摊）</th></tr></thead><tbody>
+    ${s.zones.map(z => {
+      const items = (r.per_zone[z] || []);
+      if (s.zone_rates[z] <= 0) return `<tr><td>${z}</td><td class="muted">速率为 0，不产生请求</td></tr>`;
+      return `<tr><td><span class="badge violet">${z}</span></td><td>${items.map(it =>
+        `<span class="chip ${it.cross_zone ? "over" : ""}"><code>${it.endpoint_id}</code>
+          <span class="${it.cross_zone ? "cross" : "local"}">${it.cross_zone ? "跨区↔" : "本区✓"}</span>
+          ${fmt(it.load_from_zone)} req/s</span>`).join("")}</td></tr>`;
+    }).join("")}</tbody></table>`;
+}
+
+function renderSimSelect(s) {
+  const sel = $("simZone");
+  const cur = sel.value;
+  sel.innerHTML = s.zones.map(z => `<option value="${z}">${z}</option>`).join("");
+  if (s.zones.includes(cur)) sel.value = cur;
+}
+
+function render(s) {
+  state = s;
+  if (!s.loaded) {
+    $("banner").innerHTML = "";
+    $("zoneBox").innerHTML = `<div class="empty">导入后可编辑各区请求速率（req/s）</div>`;
+    $("epBox").innerHTML = `<div class="empty">导入后可编辑容量、切换就绪态</div>`;
+    $("routeBox").innerHTML = `<div class="empty">尚无数据</div>`;
+    $("simZone").innerHTML = "";
+    $("simBox").innerHTML = "";
+    return;
+  }
+  $("banner").innerHTML = renderBanner(s);
+  renderZones(s);
+  renderEndpoints(s);
+  renderRoute(s);
+  renderSimSelect(s);
+  if (s.computing) schedulePoll();
+}
+
+async function applyRates() {
+  const rates = {};
+  document.querySelectorAll(".rateInput").forEach(i => { rates[i.dataset.zone] = Number(i.value); });
+  try { render(await api("/api/config", { method: "POST", body: JSON.stringify({ zone_rates: rates }) })); toast("已应用新速率，旧 hints 停用，重新求解中", true); }
+  catch (e) { toast(e.message); }
+}
+
+async function applyCaps() {
+  const caps = {};
+  document.querySelectorAll(".capInput").forEach(i => { caps[i.dataset.ep] = Number(i.value); });
+  try { render(await api("/api/config", { method: "POST", body: JSON.stringify({ capacities: caps }) })); toast("已应用新容量，旧 hints 停用，重新求解中", true); }
+  catch (e) { toast(e.message); }
+}
+
+async function toggleReady(eid, ready, cb) {
+  try {
+    render(await api(`/api/endpoints/${encodeURIComponent(eid)}/ready`, {
+      method: "POST", body: JSON.stringify({ ready }),
+    }));
+    toast(`端点 ${eid} 已${ready ? "启用" : "下线"}，旧 hints 立即停用`, true);
+  } catch (e) { cb.checked = !ready; toast(e.message); }
+}
+
+$("btnImport").onclick = async () => {
+  let text = $("sliceInput").value.trim();
+  if (!text) return toast("请先粘贴 EndpointSlice JSON 或选择文件");
+  let payload;
+  try { payload = JSON.parse(text); } catch (e) { return toast("JSON 解析失败：" + e.message); }
+  try {
+    const s = await api("/api/import", { method: "POST", body: JSON.stringify(payload) });
+    render(s);
+    toast(`导入成功：${s.endpoints.length} 个端点 / ${s.zones.length} 个区，开始求解`, true);
+  } catch (e) { toast(e.message); }
+};
+
+$("fileInput").onchange = async (ev) => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  $("sliceInput").value = await f.text();
+  toast("文件已载入文本框，点击“导入并求解”生效", true);
+};
+
+$("btnReset").onclick = async () => {
+  await api("/api/reset", { method: "POST" });
+  $("sliceInput").value = ""; $("simBox").innerHTML = "";
+  render({ loaded: false });
+  toast("已清空全部演练状态", true);
+};
+
+$("btnSim").onclick = async () => {
+  const body = { source_zone: $("simZone").value, count: Number($("simCount").value) };
+  try {
+    const r = await api("/api/simulate", { method: "POST", body: JSON.stringify(body) });
+    if (!r.reachable) {
+      $("simBox").innerHTML = `<div class="banner unreachable" style="margin:0">
+        <span class="badge red">不可达</span><span>${r.message}</span>
+        <span class="meta">gen=${r.generation}</span></div>`;
+      return;
+    }
+    const stale = state && r.generation !== state.generation;
+    $("simBox").innerHTML = `
+      <div class="row" style="margin-bottom:8px">
+        <span class="badge ${r.mode === "hints" ? "green" : "amber"}">${r.mode === "hints" ? "Hints 路由" : "兜底均摊（" + (r.reason || "") + "）"}</span>
+        <span class="stat">来源区 <b>${r.source_zone}</b> · 共 <b>${r.count}</b> 个请求 · 落点 ${r.targets.length} 个 · gen=${r.generation}
+          ${stale ? '<span class="overload">（注意：试发期间代际已变化，结果对应旧快照）</span>' : ""}</span>
+      </div>
+      <table><thead><tr><th>端点</th><th>端点区</th><th>路径</th><th>命中次数</th></tr></thead><tbody>
+      ${r.summary.map(x => `<tr><td><code>${x.endpoint_id}</code></td><td>${x.endpoint_zone}</td>
+        <td class="${x.cross_zone ? "cross" : "local"}">${x.cross_zone ? "跨区 ↔" : "本区 ✓"}</td><td>${x.hits}</td></tr>`).join("")}
+      </tbody></table>
+      <h3>逐请求落点</h3>
+      <div>${r.landings.map(l => `<span class="chip">#${l.seq} → <code>${l.endpoint_id}</code>
+        <span class="${l.cross_zone ? "cross" : "local"}">${l.cross_zone ? "↔" : "✓"}</span></span>`).join("")}</div>`;
+  } catch (e) { toast(e.message); }
+};
+
+$("btnSample").onclick = () => {
+  $("sliceInput").value = JSON.stringify(SAMPLE, null, 2);
+  toast("示例已填充", true);
+};
+
+const SAMPLE = {
+  apiVersion: "discovery.k8s.io/v1",
+  kind: "EndpointSlice",
+  metadata: { name: "demo-service-xyz", namespace: "default" },
+  addressType: "IPv4",
+  endpoints: [
+    { addresses: ["10.0.1.11"], zone: "zone-a", nodeName: "node-a1", conditions: { ready: true } },
+    { addresses: ["10.0.1.12"], zone: "zone-a", nodeName: "node-a2", conditions: { ready: true } },
+    { addresses: ["10.0.2.21"], zone: "zone-b", nodeName: "node-b1", conditions: { ready: true } },
+    { addresses: ["10.0.2.22"], zone: "zone-b", nodeName: "node-b2", conditions: { ready: true } },
+    { addresses: ["10.0.3.31"], zone: "zone-c", nodeName: "node-c1", conditions: { ready: true } },
+    { addresses: ["10.0.3.32"], zone: "zone-c", nodeName: "node-c2", conditions: { ready: false } }
+  ],
+  ports: [{ name: "http", protocol: "TCP", port: 8080 }]
+};
+
+(async function init() {
+  try { render(await api("/api/state")); } catch (e) { toast("初始化失败：" + e.message); }
+})();
+</script>
+</body>
+</html>

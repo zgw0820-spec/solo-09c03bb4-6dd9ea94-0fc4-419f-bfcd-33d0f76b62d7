@@ -1,0 +1,50 @@
+{
+  "apiVersion": "discovery.k8s.io/v1",
+  "kind": "EndpointSlice",
+  "metadata": {
+    "name": "demo-service-xyz",
+    "namespace": "default"
+  },
+  "addressType": "IPv4",
+  "endpoints": [
+    {
+      "addresses": ["10.0.1.11"],
+      "zone": "zone-a",
+      "nodeName": "node-a1",
+      "conditions": { "ready": true }
+    },
+    {
+      "addresses": ["10.0.1.12"],
+      "zone": "zone-a",
+      "nodeName": "node-a2",
+      "conditions": { "ready": true }
+    },
+    {
+      "addresses": ["10.0.2.21"],
+      "zone": "zone-b",
+      "nodeName": "node-b1",
+      "conditions": { "ready": true }
+    },
+    {
+      "addresses": ["10.0.2.22"],
+      "zone": "zone-b",
+      "nodeName": "node-b2",
+      "conditions": { "ready": true }
+    },
+    {
+      "addresses": ["10.0.3.31"],
+      "zone": "zone-c",
+      "nodeName": "node-c1",
+      "conditions": { "ready": true }
+    },
+    {
+      "addresses": ["10.0.3.32"],
+      "zone": "zone-c",
+      "nodeName": "node-c2",
+      "conditions": { "ready": false }
+    }
+  ],
+  "ports": [
+    { "name": "http", "protocol": "TCP", "port": 8080 }
+  ]
+}

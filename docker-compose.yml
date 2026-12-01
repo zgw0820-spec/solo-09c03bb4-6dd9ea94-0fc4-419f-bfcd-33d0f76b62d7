@@ -1,0 +1,11 @@
+services:
+  topology-lab:
+    build: .
+    image: topology-routing-lab:latest
+    container_name: topology-routing-lab
+    ports:
+      - "8000:8000"
+    environment:
+      # 人为重算延迟（秒），便于观察“重算中”兜底与代际作废
+      RECOMPUTE_DELAY: "0.6"
+    restart: unless-stopped
